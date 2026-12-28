@@ -1,0 +1,76 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select best Xcode
+        run: |
+          BEST=$(ls -d /Applications/Xcode_27*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -1)
+          echo "选用: $BEST"
+          sudo xcode-select -s "$BEST/Contents/Developer"
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK: $SDK"
+          MAJOR="${SDK%%.*}"
+          if [ "$MAJOR" -ge 27 ]; then DEPLOY=27.0; else DEPLOY=26.0; fi
+          echo "DEPLOYMENT_TARGET=$DEPLOY" >> $GITHUB_ENV
+
+      - name: Build unsigned IPA (arm64e)
+        run: |
+          set -o pipefail
+          xcodebuild -project Fluidity.xcodeproj \
+            -target Fluidity \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64e \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            ARCHS=arm64e \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            VALIDATE_PRODUCT=NO \
+            build 2>&1 | tee build.log | tail -n 60
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          APP="build/Release-iphoneos/Fluidity.app"
+          test -f "$APP/Fluidity"
+          rm -rf "$APP/_CodeSignature" "$APP/CodeSignature" "$APP/CodeResources" "$APP/embedded.mobileprovision"
+          file "$APP/Fluidity" | grep -q arm64e
+          ls -lh "$APP/kernelcache"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry Fluidity-iPhone17-24B156-bundled.ipa Payload
+          ls -lh Fluidity-iPhone17-24B156-bundled.ipa
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fluidity-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fluidity-unsigned-IPA
+          path: Fluidity-iPhone17-24B156-bundled.ipa
+          if-no-files-found: error
